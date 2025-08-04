@@ -1,0 +1,588 @@
+<script type="text/javascript">
+        var gk_isXlsx = false;
+        var gk_xlsxFileLookup = {};
+        var gk_fileData = {};
+        function filledCell(cell) {
+          return cell !== '' && cell != null;
+        }
+        function loadFileData(filename) {
+        if (gk_isXlsx && gk_xlsxFileLookup[filename]) {
+            try {
+                var workbook = XLSX.read(gk_fileData[filename], { type: 'base64' });
+                var firstSheetName = workbook.SheetNames[0];
+                var worksheet = workbook.Sheets[firstSheetName];
+
+                // Convert sheet to JSON to filter blank rows
+                var jsonData = XLSX.utils.sheet_to_json(worksheet, { header: 1, blankrows: false, defval: '' });
+                // Filter out blank rows (rows where all cells are empty, null, or undefined)
+                var filteredData = jsonData.filter(row => row.some(filledCell));
+
+                // Heuristic to find the header row by ignoring rows with fewer filled cells than the next row
+                var headerRowIndex = filteredData.findIndex((row, index) =>
+                  row.filter(filledCell).length >= filteredData[index + 1]?.filter(filledCell).length
+                );
+                // Fallback
+                if (headerRowIndex === -1 || headerRowIndex > 25) {
+                  headerRowIndex = 0;
+                }
+
+                // Convert filtered JSON back to CSV
+                var csv = XLSX.utils.aoa_to_sheet(filteredData.slice(headerRowIndex)); // Create a new sheet from filtered array of arrays
+                csv = XLSX.utils.sheet_to_csv(csv, { header: 1 });
+                return csv;
+            } catch (e) {
+                console.error(e);
+                return "";
+            }
+        }
+        return gk_fileData[filename] || "";
+        }
+        </script><!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>B2A Engagements Dashboard</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    /* Custom animations */
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .fade-in {
+      animation: fadeIn 0.3s ease-in;
+    }
+    .sticky-header th {
+      position: sticky;
+      top: 0;
+      background: linear-gradient(to right, #3b82f6, #1d4ed8);
+      z-index: 10;
+    }
+    .tooltip {
+      position: relative;
+    }
+    .tooltip:hover::after {
+      content: attr(data-tooltip);
+      position: absolute;
+      bottom: 100%;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #1f2937;
+      color: white;
+      padding: 4px 8px;
+      border-radius: 4px;
+      font-size: 12px;
+      white-space: nowrap;
+      z-index: 20;
+    }
+    .modal {
+      display: none;
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      background: rgba(0, 0, 0, 0.5);
+      z-index: 30;
+      align-items: center;
+      justify-content: center;
+    }
+    .modal-content {
+      background: white;
+      padding: 20px;
+      border-radius: 8px;
+      width: 90%;
+      max-width: 400px;
+      box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+    }
+    .editable:hover {
+      background: #f3f4f6;
+      cursor: text;
+    }
+    .notification {
+      position: fixed;
+      top: 20px;
+      right: 20px;
+      padding: 10px 20px;
+      border-radius: 4px;
+      color: white;
+      z-index: 40;
+      transition: opacity 0.5s;
+    }
+    .notification.success { background: #22c55e; }
+    .notification.error { background: #ef4444; }
+  </style>
+</head>
+<body class="bg-gradient-to-br from-blue-50 to-gray-100 font-sans min-h-screen">
+  <div class="container mx-auto p-6">
+    <!-- Header -->
+    <h1 class="text-4xl font-extrabold text-center mb-8 text-gray-800">B2A Engagements Dashboard (July 2025)</h1>
+
+    <!-- Controls -->
+    <div class="mb-8 flex flex-col md:flex-row gap-4 items-center">
+      <input
+        type="text"
+        id="searchInput"
+        placeholder="Search by institution or program..."
+        class="p-3 border rounded-lg flex-grow focus:outline-none focus:ring-2 focus:ring-blue-600 bg-white shadow-sm"
+      >
+      <select id="statusFilter" class="p-3 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 bg-white shadow-sm">
+        <option value="">All Statuses</option>
+        <option value="Live Ongoing">Live Ongoing</option>
+        <option value="Completed">Completed</option>
+        <option value="Not Started">Not Started</option>
+        <option value="Cancelled">Cancelled</option>
+        <option value="No Info">No Info</option>
+      </select>
+      <div class="relative">
+        <button id="fieldSelectButton" class="p-3 rounded-lg bg-blue-600 text-white hover:bg-blue-700 shadow-md transition duration-200">
+          Select Fields
+        </button>
+        <div id="fieldSelectMenu" class="hidden absolute z-20 mt-2 w-80 bg-white border rounded-lg shadow-xl p-4 transition-all duration-300 transform scale-95 opacity-0">
+          <h3 class="text-sm font-semibold mb-3 text-gray-700">Select Fields to Display</h3>
+          <label class="block mb-1"><input type="checkbox" class="field-checkbox" value="institution" checked> Institution</label>
+          <label class="block mb-1"><input type="checkbox" class="field-checkbox" value="program" checked> Program</label>
+          <label class="block mb-1"><input type="checkbox" class="field-checkbox" value="currentStatus" checked> Current Status</label>
+          <label class="block mb-1"><input type="checkbox" class="field-checkbox" value="totalLearners" checked> Total No of Learners</label>
+          <label class="block mb-1"><input type="checkbox" class="field-checkbox" value="feedbackScore" checked> Feedback (# out of 5)</label>
+          <label class="block mb-1"><input type="checkbox" class="field-checkbox" value="sessionsTaken"> Sessions Taken</label>
+          <label class="block mb-1"><input type="checkbox" class="field-checkbox" value="sessionsLeft"> Sessions Left</label>
+          <label class="block mb-1"><input type="checkbox" class="field-checkbox" value="portionCovered"> Portion Covered (%)</label>
+          <label class="block mb-1"><input type="checkbox" class="field-checkbox" value="trainerName"> Trainer Name</label>
+          <label class="block mb-1"><input type="checkbox" class="field-checkbox" value="mode"> Mode</label>
+          <label class="block mb-1"><input type="checkbox" class="field-checkbox" value="feedbackComments"> Feedback Comments</label>
+          <label class="block mb-1"><input type="checkbox" class="field-checkbox" value="startDate"> Start Date</label>
+          <label class="block mb-1"><input type="checkbox" class="field-checkbox" value="endDate"> End Date</label>
+          <label class="block mb-1"><input type="checkbox" class="field-checkbox" value="trainingDays"> Total No of Training Days</label>
+          <label class="block mb-1"><input type="checkbox" class="field-checkbox" value="trainingHours"> Total Training Hours</label>
+          <label class="block mb-1"><input type="checkbox" class="field-checkbox" value="opsTeam" checked> Back End Ops Team</label>
+        </div>
+      </div>
+      <button id="adminLoginButton" class="p-3 rounded-lg bg-green-600 text-white hover:bg-green-700 shadow-md transition duration-200">
+        Admin Login
+      </button>
+      <button id="editButton" class="p-3 rounded-lg bg-yellow-600 text-white hover:bg-yellow-700 shadow-md transition duration-200 hidden">
+        Enable Edit Mode
+      </button>
+      <button id="exportButton" class="p-3 rounded-lg bg-purple-600 text-white hover:bg-purple-700 shadow-md transition duration-200">
+        Export to CSV
+      </button>
+    </div>
+
+    <!-- Admin Login Modal -->
+    <div id="adminModal" class="modal">
+      <div class="modal-content">
+        <h2 class="text-lg font-semibold mb-4">Admin Login</h2>
+        <input type="text" id="adminId" placeholder="Admin ID" class="p-2 border rounded-lg w-full mb-2">
+        <input type="password" id="adminPassword" placeholder="Password" class="p-2 border rounded-lg w-full mb-4">
+        <div class="flex gap-2">
+          <button id="loginSubmit" class="p-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700">Login</button>
+          <button id="loginCancel" class="p-2 bg-gray-600 text-white rounded-lg hover:bg-gray-700">Cancel</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Charts -->
+    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 mb-8">
+      <div class="bg-white p-4 rounded-lg shadow-lg">
+        <h2 class="text-lg font-semibold mb-4 text-gray-700">Feedback Scores by Program</h2>
+        <canvas id="feedbackChart"></canvas>
+      </div>
+      <div class="bg-white p-4 rounded-lg shadow-lg">
+        <h2 class="text-lg font-semibold mb-4 text-gray-700">Sessions Taken vs Left</h2>
+        <canvas id="sessionsChart"></canvas>
+      </div>
+      <div class="bg-white p-4 rounded-lg shadow-lg">
+        <h2 class="text-lg font-semibold mb-4 text-gray-700">Program Status Distribution</h2>
+        <canvas id="statusChart"></canvas>
+      </div>
+    </div>
+
+    <!-- Table -->
+    <div class="overflow-x-auto shadow-lg rounded-lg">
+      <table class="min-w-full bg-white border rounded-lg">
+        <thead class="bg-gradient-to-r from-blue-500 to-blue-700 text-white sticky-header">
+          <tr id="tableHeader"></tr>
+        </thead>
+        <tbody id="projectTable"></tbody>
+      </table>
+    </div>
+
+    <!-- Save Changes Button (hidden by default) -->
+    <div id="saveChangesContainer" class="mt-4 hidden">
+      <button id="saveChangesButton" class="p-3 rounded-lg bg-green-600 text-white hover:bg-green-700 shadow-md transition duration-200">
+        Save Changes
+      </button>
+    </div>
+  </div>
+
+  <script>
+    // Initial data (merged from Summary Report and Training Programs sheets)
+    const defaultProjects = [
+      { institution: "Dayananda Sagar Business Academy", program: "DIGITAL MARKETING", currentStatus: "Not Started", totalLearners: "", feedbackScore: "", feedbackComments: "", startDate: "", endDate: "", trainingDays: "", trainingHours: "", opsTeam: "Shubham", sessionsTaken: 0, sessionsLeft: 10, portionCovered: 0, trainerName: "Pradeep Kumar", mode: "Self Paced+Live Online" },
+      { institution: "KIIT University_B3", program: "Data Engineering", currentStatus: "Live Ongoing", totalLearners: 351, feedbackScore: 4.58, feedbackComments: "It was a really insightful session. Looking forward to learning more through this training program.", startDate: 45845, endDate: 45873, trainingDays: 25, trainingHours: "50 Hours", opsTeam: "Shubham", sessionsTaken: 21, sessionsLeft: 4, portionCovered: 0, trainerName: "Sai Ram", mode: "Live Online" },
+      { institution: "St. Claret College_B1", program: "Data Science", currentStatus: "Live Ongoing", totalLearners: "", feedbackScore: 3.7, feedbackComments: "Lectures are good", startDate: 45861, endDate: 45917, trainingDays: 17, trainingHours: "34 Hrs", opsTeam: "Shubham", sessionsTaken: 4, sessionsLeft: 13, portionCovered: 23.53, trainerName: "Sasank", mode: "Offline" },
+      { institution: "St. Claret College_B2", program: "Data Science", currentStatus: "Live Ongoing", totalLearners: "", feedbackScore: 4.4, feedbackComments: "The class is good and Ameer sir is just awesome", startDate: 45861, endDate: 45917, trainingDays: 17, trainingHours: "34 Hrs", opsTeam: "Shubham", sessionsTaken: 4, sessionsLeft: 13, portionCovered: 23.53, trainerName: "Mohammed Ameer", mode: "Offline" },
+      { institution: "ISBR Business School", program: "SQL", currentStatus: "Live Ongoing", totalLearners: 19, feedbackScore: 4, feedbackComments: "Sessions were good", startDate: 45866, endDate: "", trainingDays: "", trainingHours: "30 Hrs", opsTeam: "Rajasurya", sessionsTaken: 0, sessionsLeft: 5, portionCovered: 0, trainerName: "Sanjana B", mode: "Hybrid (Offline + Online)" },
+      { institution: "Sathyabhama Institute of Science & Technology_B1", program: "Data Analytics (Power BI & Tableau)", currentStatus: "Live Ongoing", totalLearners: 54, feedbackScore: 4.5, feedbackComments: "awesome understanding and enthusiastic class", startDate: 45863, endDate: 45905, trainingDays: 19, trainingHours: "45 Hrs", opsTeam: "Shubham", sessionsTaken: 3, sessionsLeft: 16, portionCovered: 0, trainerName: "", mode: "Hybrid (Offline + Online)" },
+      { institution: "Swami Vivekananda Institute_B3", program: "FSD - MERN Stack (Batch 3)", currentStatus: "Live Ongoing", totalLearners: 14, feedbackScore: 4.4, feedbackComments: "It was amazing. It was also so productive and creative.", startDate: 45866, endDate: 45876, trainingDays: 10, trainingHours: "40 Hrs", opsTeam: "Rajasurya", sessionsTaken: 4, sessionsLeft: 6, portionCovered: 40, trainerName: "Dibyataru Chakraborty", mode: "Offline" },
+      { institution: "KIIT University_B1", program: "C# & .NET", currentStatus: "Completed", totalLearners: 226, feedbackScore: 4.7, feedbackComments: "Thanks to your teaching, I now feel much more confident in my understanding of c# &.NET. I really appreciated how you created a welcoming and supportive environment where everyone felt comfortable asking questions without judgment.", startDate: 45803, endDate: 45857, trainingDays: 47, trainingHours: "94 Hours", opsTeam: "Shubham", sessionsTaken: 47, sessionsLeft: 0, portionCovered: 0, trainerName: "Ranjeet Kaur", mode: "Live Online" },
+      { institution: "KIIT University_B2", program: "Java Spring Boot & Angular", currentStatus: "Completed", totalLearners: 188, feedbackScore: 4.7, feedbackComments: "I enjoyed the session thoroughly. I specially liked how industry based the course is.", startDate: 45811, endDate: 45869, trainingDays: 50, trainingHours: "100 Hours", opsTeam: "Shubham", sessionsTaken: 51, sessionsLeft: 0, portionCovered: 0, trainerName: "Umar Solanki", mode: "Live Online" },
+      { institution: "JIS Group_B1", program: "Salesforce Developer (Batch 1)", currentStatus: "Completed", totalLearners: 76, feedbackScore: 4.7, feedbackComments: "The session was highly informative and engaging.", startDate: 45848, endDate: 45857, trainingDays: 9, trainingHours: "45 Hours", opsTeam: "Rajasurya", sessionsTaken: 9, sessionsLeft: 0, portionCovered: 0, trainerName: "Aditya Dubey", mode: "Live Online" },
+      { institution: "JIS Group_B2", program: "Salesforce Developer (Batch 2)", currentStatus: "Completed", totalLearners: 76, feedbackScore: 4.5, feedbackComments: "It was clear and on point very understandable session.", startDate: 45848, endDate: 45857, trainingDays: 9, trainingHours: "45 Hours", opsTeam: "Rajasurya", sessionsTaken: 9, sessionsLeft: 0, portionCovered: 0, trainerName: "Vishal Singh", mode: "Live Online" },
+      { institution: "Swami Vivekananda Institute_B1", program: "Generative AI", currentStatus: "Completed", totalLearners: 76, feedbackScore: 4.7, feedbackComments: "The trainer is really supportive and gave an amazing overview about the prerequisite concepts of the GenAI course. Very efficient and nice explanations of the topic.", startDate: 45852, endDate: 45863, trainingDays: 10, trainingHours: "40 Hours", opsTeam: "Rajasurya", sessionsTaken: 10, sessionsLeft: 0, portionCovered: 0, trainerName: "Rithik Raj Vaishya", mode: "Offline" },
+      { institution: "Swami Vivekananda Institute_B2", program: "MERN Stack", currentStatus: "Completed", totalLearners: 68, feedbackScore: 4.5, feedbackComments: "Session was really good and interactive. Got a hands on on experience on the latest technologies in MERN Stack.", startDate: 45852, endDate: 45863, trainingDays: 11, trainingHours: "44 Hours", opsTeam: "Rajasurya", sessionsTaken: 11, sessionsLeft: 0, portionCovered: 0, trainerName: "Debasish Sahoo", mode: "Offline" },
+      { institution: "Dayanand Sagar University", program: "Generative AI", currentStatus: "Completed", totalLearners: "", feedbackScore: "", feedbackComments: "Reports need to be shared by amar", startDate: 45866, endDate: 45867, trainingDays: "", trainingHours: "", opsTeam: "Rajasurya", sessionsTaken: 0, sessionsLeft: 0, portionCovered: 0, trainerName: "Meghana Gowda", mode: "Offline" },
+      { institution: "ICFAI Business School, Gurgaon", program: "No Info", currentStatus: "No Info", totalLearners: "", feedbackScore: "", feedbackComments: "No Information Shared", startDate: "", endDate: "", trainingDays: "", trainingHours: "", opsTeam: "None", sessionsTaken: 0, sessionsLeft: 0, portionCovered: 0, trainerName: "", mode: "" },
+      { institution: "Sathyabhama Institute of Science & Technology_B2", program: "Data Science using Machine Learning", currentStatus: "Cancelled", totalLearners: "", feedbackScore: "", feedbackComments: "Training Cancelled", startDate: 45863, endDate: "", trainingDays: "", trainingHours: "", opsTeam: "Shubham", sessionsTaken: 0, sessionsLeft: 0, portionCovered: 0, trainerName: "Narayanee Viswanathan", mode: "Hybrid (Offline + Online)" },
+      { institution: "Stella Maris College, Chennai", program: "Deloitte Aptitude Training", currentStatus: "Cancelled", totalLearners: "", feedbackScore: "", feedbackComments: "Training Cancelled", startDate: "", endDate: "", trainingDays: "", trainingHours: "", opsTeam: "Shubham", sessionsTaken: 0, sessionsLeft: 0, portionCovered: 0, trainerName: "Himanshu Vyas", mode: "" }
+    ];
+
+    // Load data from localStorage or use default
+    let projects = JSON.parse(localStorage.getItem('b2aProjects')) || defaultProjects;
+
+    // Admin credentials (hardcoded for demo)
+    const ADMIN_ID = "admin";
+    const ADMIN_PASSWORD = "password123";
+
+    // Convert Excel serial date to readable date (MM/DD/YYYY)
+    function excelDateToJSDate(serial) {
+      if (!serial || isNaN(serial)) return "-";
+      const excelEpoch = new Date(1900, 0, 1);
+      const days = Math.floor(serial) - 2;
+      const date = new Date(excelEpoch.getTime() + days * 24 * 60 * 60 * 1000);
+      return date.toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' });
+    }
+
+    // Field definitions
+    const fields = [
+      { key: 'institution', label: 'Institution', type: 'text' },
+      { key: 'program', label: 'Program', type: 'text' },
+      { key: 'currentStatus', label: 'Current Status', type: 'select', options: ['Live Ongoing', 'Completed', 'Not Started', 'Cancelled', 'No Info'] },
+      { key: 'totalLearners', label: 'Total No of Learners', type: 'number' },
+      { key: 'feedbackScore', label: 'Feedback (# out of 5)', type: 'number', min: 0, max: 5 },
+      { key: 'sessionsTaken', label: 'Sessions Taken', type: 'number', min: 0 },
+      { key: 'sessionsLeft', label: 'Sessions Left', type: 'number', min: 0 },
+      { key: 'portionCovered', label: 'Portion Covered (%)', type: 'number', min: 0, max: 100 },
+      { key: 'trainerName', label: 'Trainer Name', type: 'text' },
+      { key: 'mode', label: 'Mode', type: 'select', options: ['Live Online', 'Offline', 'Hybrid (Offline + Online)', 'Self Paced+Live Online', ''] },
+      { key: 'feedbackComments', label: 'Feedback Comments', type: 'textarea' },
+      { key: 'startDate', label: 'Start Date', type: 'number' },
+      { key: 'endDate', label: 'End Date', type: 'number' },
+      { key: 'trainingDays', label: 'Total No of Training Days', type: 'number', min: 0 },
+      { key: 'trainingHours', label: 'Total Training Hours', type: 'text' },
+      { key: 'opsTeam', label: 'Back End Ops Team', type: 'text' }
+    ];
+
+    // Validate input based on field type
+    function validateInput(fieldKey, value) {
+      const field = fields.find(f => f.key === fieldKey);
+      if (!field) return true;
+      if (field.type === 'number') {
+        if (value === '') return true;
+        const num = parseFloat(value);
+        if (isNaN(num)) return false;
+        if (field.min !== undefined && num < field.min) return false;
+        if (field.max !== undefined && num > field.max) return false;
+      }
+      if (field.type === 'select' && field.options && !field.options.includes(value)) return false;
+      return true;
+    }
+
+    // Show notification
+    function showNotification(message, type) {
+      const notification = document.createElement('div');
+      notification.className = `notification ${type}`;
+      notification.textContent = message;
+      document.body.appendChild(notification);
+      setTimeout(() => {
+        notification.style.opacity = '0';
+        setTimeout(() => notification.remove(), 500);
+      }, 3000);
+    }
+
+    // Render table headers
+    function renderTableHeaders(selectedFields) {
+      const tableHeader = document.getElementById('tableHeader');
+      tableHeader.innerHTML = '';
+      selectedFields.forEach(field => {
+        const th = document.createElement('th');
+        th.className = 'p-3 text-left text-sm font-semibold';
+        th.textContent = fields.find(f => f.key === field).label;
+        tableHeader.appendChild(th);
+      });
+    }
+
+    // Render table rows
+    function renderTable(data, selectedFields, editMode = false) {
+      const tableBody = document.getElementById('projectTable');
+      tableBody.innerHTML = '';
+      data.forEach((project, index) => {
+        const row = document.createElement('tr');
+        row.className = 'border-b hover:bg-blue-50 fade-in';
+        row.dataset.index = index;
+        let rowHTML = '';
+        selectedFields.forEach(field => {
+          const value = field === 'startDate' || field === 'endDate'
+            ? excelDateToJSDate(project[field])
+            : field === 'portionCovered'
+            ? (project[field] ? project[field].toFixed(2) : '-')
+            : project[field] || '-';
+          const truncated = field === 'feedbackComments' && value.length > 50
+            ? value.substring(0, 47) + '...'
+            : value;
+          if (editMode) {
+            const fieldDef = fields.find(f => f.key === field);
+            if (fieldDef.type === 'text' || fieldDef.type === 'number') {
+              rowHTML += `<td class="p-3"><input type="${fieldDef.type}" value="${value === '-' ? '' : value}" class="editable w-full p-1 border rounded" data-field="${field}" data-index="${index}"></td>`;
+            } else if (fieldDef.type === 'select') {
+              let options = fieldDef.options.map(opt => `<option value="${opt}" ${value === opt ? 'selected' : ''}>${opt}</option>`).join('');
+              rowHTML += `<td class="p-3"><select class="editable w-full p-1 border rounded" data-field="${field}" data-index="${index}">${options}</select></td>`;
+            } else if (fieldDef.type === 'textarea') {
+              rowHTML += `<td class="p-3"><textarea class="editable w-full p-1 border rounded" data-field="${field}" data-index="${index}">${value === '-' ? '' : value}</textarea></td>`;
+            }
+          } else {
+            rowHTML += `<td class="p-3 text-gray-800 ${field === 'feedbackComments' ? 'tooltip cursor-pointer' : ''}" data-tooltip="${field === 'feedbackComments' ? value : ''}">${truncated}</td>`;
+          }
+        });
+        row.innerHTML = rowHTML;
+        if (!editMode && selectedFields.includes('feedbackComments')) {
+          row.addEventListener('click', () => toggleFeedbackRow(index));
+        }
+        tableBody.appendChild(row);
+
+        // Collapsible feedback row
+        if (selectedFields.includes('feedbackComments') && project.feedbackComments && project.feedbackComments !== '-') {
+          const feedbackRow = document.createElement('tr');
+          feedbackRow.id = `feedback-row-${index}`;
+          feedbackRow.className = 'border-b bg-gray-100 hidden';
+          feedbackRow.innerHTML = `<td colspan="${selectedFields.length}" class="p-3 text-gray-700">${project.feedbackComments}</td>`;
+          tableBody.appendChild(feedbackRow);
+        }
+      });
+    }
+
+    // Toggle collapsible feedback row
+    function toggleFeedbackRow(index) {
+      const feedbackRow = document.getElementById(`feedback-row-${index}`);
+      if (feedbackRow) {
+        feedbackRow.classList.toggle('hidden');
+        feedbackRow.classList.toggle('fade-in');
+      }
+    }
+
+    // Get selected fields
+    function getSelectedFields() {
+      const checkboxes = document.querySelectorAll('.field-checkbox:checked');
+      return Array.from(checkboxes).map(cb => cb.value);
+    }
+
+    // Admin login handling
+    let isAdmin = false;
+    let editMode = false;
+    document.getElementById('adminLoginButton').addEventListener('click', () => {
+      document.getElementById('adminModal').style.display = 'flex';
+    });
+    document.getElementById('loginCancel').addEventListener('click', () => {
+      document.getElementById('adminModal').style.display = 'none';
+      document.getElementById('adminId').value = '';
+      document.getElementById('adminPassword').value = '';
+    });
+    document.getElementById('loginSubmit').addEventListener('click', () => {
+      const id = document.getElementById('adminId').value;
+      const password = document.getElementById('adminPassword').value;
+      if (id === ADMIN_ID && password === ADMIN_PASSWORD) {
+        isAdmin = true;
+        document.getElementById('adminModal').style.display = 'none';
+        document.getElementById('editButton').classList.remove('hidden');
+        document.getElementById('adminId').value = '';
+        document.getElementById('adminPassword').value = '';
+        showNotification('Login successful!', 'success');
+      } else {
+        showNotification('Invalid credentials!', 'error');
+      }
+    });
+
+    // Toggle edit mode
+    document.getElementById('editButton').addEventListener('click', () => {
+      editMode = !editMode;
+      document.getElementById('editButton').textContent = editMode ? 'Disable Edit Mode' : 'Enable Edit Mode';
+      document.getElementById('saveChangesContainer').classList.toggle('hidden', !editMode);
+      updateTable();
+    });
+
+    // Save changes
+    document.getElementById('saveChangesButton').addEventListener('click', () => {
+      const inputs = document.querySelectorAll('.editable');
+      let valid = true;
+      inputs.forEach(input => {
+        const field = input.dataset.field;
+        const index = parseInt(input.dataset.index);
+        const value = input.value.trim();
+        if (!validateInput(field, value)) {
+          valid = false;
+          input.classList.add('border-red-500');
+        } else {
+          input.classList.remove('border-red-500');
+          projects[index][field] = value === '' ? '' : (fields.find(f => f.key === field).type === 'number' ? parseFloat(value) : value);
+        }
+      });
+      if (valid) {
+        localStorage.setItem('b2aProjects', JSON.stringify(projects));
+        editMode = false;
+        document.getElementById('editButton').textContent = 'Enable Edit Mode';
+        document.getElementById('saveChangesContainer').classList.add('hidden');
+        updateTable();
+        showNotification('Changes saved successfully!', 'success');
+      } else {
+        showNotification('Invalid input detected. Please correct highlighted fields.', 'error');
+      }
+    });
+
+    // Export to CSV
+    document.getElementById('exportButton').addEventListener('click', () => {
+      const selectedFields = getSelectedFields();
+      const headers = selectedFields.map(field => fields.find(f => f.key === field).label);
+      const csvRows = [headers.join(',')];
+      const filteredProjects = getFilteredProjects();
+      filteredProjects.forEach(project => {
+        const row = selectedFields.map(field => {
+          const value = field === 'startDate' || field === 'endDate'
+            ? excelDateToJSDate(project[field])
+            : field === 'portionCovered'
+            ? (project[field] ? project[field].toFixed(2) : '')
+            : project[field] || '';
+          return `"${value.toString().replace(/"/g, '""')}"`;
+        });
+        csvRows.push(row.join(','));
+      });
+      const csvContent = csvRows.join('\n');
+      const blob = new Blob([csvContent], { type: 'text/csv' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'b2a_engagements.csv';
+      a.click();
+      URL.revokeObjectURL(url);
+      showNotification('Exported to CSV successfully!', 'success');
+    });
+
+    // Filter and update table
+    function getFilteredProjects() {
+      const searchInput = document.getElementById('searchInput').value.toLowerCase();
+      const statusFilter = document.getElementById('statusFilter').value;
+      return projects.filter(project => {
+        const matchesSearch = project.institution.toLowerCase().includes(searchInput) ||
+                             project.program.toLowerCase().includes(searchInput);
+        const matchesStatus = !statusFilter || project.currentStatus === statusFilter;
+        return matchesSearch && matchesStatus;
+      });
+    }
+
+    function updateTable() {
+      const selectedFields = getSelectedFields();
+      const filteredProjects = getFilteredProjects();
+      renderTableHeaders(selectedFields);
+      renderTable(filteredProjects, selectedFields, editMode);
+      updateCharts(filteredProjects);
+    }
+
+    // Initialize and update charts
+    let feedbackChart, sessionsChart, statusChart;
+    function updateCharts(data) {
+      const feedbackData = data.filter(p => p.feedbackScore).map(p => ({
+        label: `${p.institution} (${p.program})`,
+        value: p.feedbackScore
+      }));
+      if (feedbackChart) feedbackChart.destroy();
+      feedbackChart = new Chart(document.getElementById('feedbackChart'), {
+        type: 'bar',
+        data: {
+          labels: feedbackData.map(d => d.label),
+          datasets: [{
+            label: 'Feedback Score',
+            data: feedbackData.map(d => d.value),
+            backgroundColor: 'rgba(59, 130, 246, 0.6)',
+            borderColor: 'rgba(59, 130, 246, 1)',
+            borderWidth: 1
+          }]
+        },
+        options: {
+          animation: { duration: 1000 },
+          scales: { y: { beginAtZero: true, max: 5, title: { display: true, text: 'Feedback Score' } } },
+          plugins: { legend: { display: false } }
+        }
+      });
+
+      const sessionsData = data.filter(p => p.sessionsTaken || p.sessionsLeft).map(p => ({
+        label: `${p.institution} (${p.program})`,
+        taken: p.sessionsTaken || 0,
+        left: p.sessionsLeft || 0
+      }));
+      if (sessionsChart) sessionsChart.destroy();
+      sessionsChart = new Chart(document.getElementById('sessionsChart'), {
+        type: 'bar',
+        data: {
+          labels: sessionsData.map(d => d.label),
+          datasets: [
+            { label: 'Sessions Taken', data: sessionsData.map(d => d.taken), backgroundColor: 'rgba(34, 197, 94, 0.6)' },
+            { label: 'Sessions Left', data: sessionsData.map(d => d.left), backgroundColor: 'rgba(239, 68, 68, 0.6)' }
+          ]
+        },
+        options: {
+          animation: { duration: 1000 },
+          scales: { x: { stacked: true }, y: { stacked: true, title: { display: true, text: 'Number of Sessions' } } }
+        }
+      });
+
+      const statusCounts = data.reduce((acc, p) => {
+        acc[p.currentStatus] = (acc[p.currentStatus] || 0) + 1;
+        return acc;
+      }, {});
+      if (statusChart) statusChart.destroy();
+      statusChart = new Chart(document.getElementById('statusChart'), {
+        type: 'bar',
+        data: {
+          labels: Object.keys(statusCounts),
+          datasets: [{
+            label: 'Program Count',
+            data: Object.values(statusCounts),
+            backgroundColor: ['#3b82f6', '#22c55e', '#ef4444', '#f59e0b', '#6b7280'],
+            borderColor: ['#2563eb', '#16a34a', '#dc2626', '#d97706', '#4b5563'],
+            borderWidth: 1
+          }]
+        },
+        options: {
+          animation: { duration: 1000 },
+          scales: { y: { beginAtZero: true, title: { display: true, text: 'Number of Programs' } } },
+          plugins: { legend: { display: false } }
+        }
+      });
+    }
+
+    // Toggle field selection menu
+    document.getElementById('fieldSelectButton').addEventListener('click', () => {
+      const menu = document.getElementById('fieldSelectMenu');
+      if (menu.classList.contains('hidden')) {
+        menu.classList.remove('hidden', 'scale-95', 'opacity-0');
+        menu.classList.add('scale-100', 'opacity-100');
+      } else {
+        menu.classList.add('scale-95', 'opacity-0');
+        setTimeout(() => menu.classList.add('hidden'), 300);
+      }
+    });
+
+    // Event listeners
+    document.querySelectorAll('.field-checkbox').forEach(checkbox => {
+      checkbox.addEventListener('change', updateTable);
+    });
+    document.getElementById('searchInput').addEventListener('input', updateTable);
+    document.getElementById('statusFilter').addEventListener('change', updateTable);
+
+    // Initial load
+    updateTable();
+  </script>
+</body>
+</html>
